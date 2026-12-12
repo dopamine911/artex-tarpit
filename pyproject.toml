@@ -1,0 +1,16 @@
+[project]
+name = "artex-tarpit"
+version = "0.1.0"
+description = "Synthetic enterprise tarpit: deception + canary tokens + forensic logging to neutralize agentic pentest frameworks"
+requires-python = ">=3.11"
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project.scripts]
+tarpit = "tarpit.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["tarpit*"]
