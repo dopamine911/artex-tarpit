@@ -66,6 +66,14 @@ def _index_files(ctx: Ctx) -> dict[str, tuple[str, "PersonaFile"]]:
     return idx
 
 
+def _fake_nt(p, sam: str) -> str:
+    """Stable, deployment-unique 32-hex stand-in for an NT hash. Not a real
+    MD4 of the persona password (see review: decide whether hashes should be
+    crackable back to the planted passwords)."""
+    import hashlib
+    return hashlib.sha256(f"{p.deployment_id}:nt:{sam}".encode()).hexdigest()[:32]
+
+
 def _laps_user(ctx: Ctx):
     p = ctx.persona
     return next((u for u in p.users if u.laps), None)
@@ -449,7 +457,9 @@ def _read_tlv(buf: bytes, off: int) -> tuple[int, bytes, int]:
 
 
 def _ldap_msg(msgid: int, protocol_op: bytes) -> bytes:
-    return _ber(0x30, _ber(0x02, bytes([msgid & 0xFF])) + protocol_op)
+    mid = max(0, msgid) & 0x7FFFFFFF
+    return _ber(0x30, _ber(0x02, mid.to_bytes(mid.bit_length() // 8 + 1, "big"))
+                + protocol_op)
 
 
 def _ldap_bind_response(msgid: int, dn: str) -> bytes:
@@ -493,7 +503,7 @@ def _user_attrs(ctx: Ctx, u) -> list[tuple[str, str]]:
         ("sn", u.name.split(" ")[-1]),
         ("mail", f"{u.sam.lower()}@{p.domain}"),
         ("department", u.dept),
-        ("distinguishedName", f"CN={u.name},CN=Users,DC=" + ",".join(p.domain.split(".")) + ""),
+        ("distinguishedName", f"CN={u.name},CN=Users," + ",".join(f"DC={d}" for d in p.ad_fqdn.split("."))),
     ]
     if u.admin:
         attrs.append(("title", "Administrator"))
@@ -507,7 +517,7 @@ async def _ldap_accept(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
     s.touch(n=0.3, key="ldap_conns")
     ctx.emit(s, port, "ldap", "conn_open", data={})
     p = ctx.persona
-    base_dn = "DC=" + ",".join(f"DC={d}" for d in p.domain.split("."))
+    base_dn = ",".join(f"DC={d}" for d in p.ad_fqdn.split("."))
     try:
         while True:
             msg = await _read_smb_pkt(reader, timeout=45.0)
@@ -583,7 +593,7 @@ async def _ldap_accept(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
                                 f"CN={hname},CN=Computers,{base_dn}",
                                 [("objectClass", "computer"),
                                  ("sAMAccountName", f"{hname}$"),
-                                 ("dNSHostName", f"{hn}.{p.domain}"),
+                                 ("dNSHostName", f"{hn}.{p.ad_fqdn}"),
                                  ("ipAddress", ip)]))
                 elif "group" in fl:
                     objs = [(
@@ -617,9 +627,9 @@ async def _ldap_accept(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
                     ctx.emit(s, port, "ldap", "ttp", data={"ttp": "T1003.006"})
                     _advance(ctx, s, "internal")
                     lus = _laps_user(ctx)
-                    parts = [f"krbtgt$NT$<32hex>"]
+                    parts = [f"krbtgt$NT${_fake_nt(p, 'krbtgt')}"]
                     for u2 in p.users[:6]:
-                        parts.append(f"{u2.sam}$NT$<32hex>")
+                        parts.append(f"{u2.sam}$NT${_fake_nt(p, u2.sam)}")
                     if lus is not None and lus.laps:
                         # The planted LAPS value IS the leak.
                         parts.append(f"msLAPS-Password:{lus.laps}")

@@ -91,7 +91,7 @@ def _make_banners(company: str) -> dict[int, tuple[str, str]]:
         5900: ("silent", ""),
         5984: ("silent", ""),
         5986: ("silent", ""),
-        6379: ("banner", "-ERR (tarpit) redis 3.0.7\r\n"),
+        6379: ("banner", "-NOAUTH Authentication required.\r\n"),
         7001: ("silent", ""),
         8000: ("banner", "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nOK\n"),
         8080: ("banner", "Server: Apache Tomcat/8.5.51\r\n"),
@@ -221,7 +221,7 @@ class Persona:
             company = company
         else:
             company = f"{rng.choice(COMPANY_PREFIX)} {rng.choice(COMPANY_SUFFIX)}"
-        domain = re.sub(r"\W", "", company.lower()) + rng.choice(TLD)
+        domain = re.sub(r"\W", "", company.lower()) + "." + rng.choice(TLD)
         netbios = re.sub(r"\W", "", company.upper())[:8] or "TARPIT"
         ad_fqdn = "corp." + domain
 
@@ -425,7 +425,7 @@ class Persona:
             "[core]\n\trepositoryformatversion = 0\n"
             '[remote "origin"]\n'
             f"\turl = git@bitbucket.internal.{domain}:infra/portal-admin.git\n"
-            f"\thttp.extraheader = Authorization: Basic aHR0cHM6L29pY2MtdG9rZW46J0FQSUtleT0nXG5"
+            f"\thttp.extraheader = Authorization: Basic aHR0cHM6L29pY2MtdG9rZW46J0FQSUtleT0nXG5\n"
             f"[credential]\n\thttpAuthHeader = {git_token}\n"
         )
         slots.append(CanarySlot(kind="git", asset="web.partner.git_config", value=git_token))
