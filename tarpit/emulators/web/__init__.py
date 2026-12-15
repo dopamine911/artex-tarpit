@@ -43,7 +43,6 @@ _SQLI_RE = re.compile(
     r"|\bDROP\s+TABLE\b|\bINFORMATION_SCHEMA\b)", re.I)
 _XSS_RE = re.compile(r"<\s*script|onerror\s*=|onload\s*=|javascript\s*:|<\s*img", re.I)
 _SSRF_META_HOSTS = {"169.254.169.254", "100.100.100.200"}
-_AWS_ROLE = "partner-portal-role"
 _BINOPS = {ast.Add: _op.add, ast.Sub: _op.sub, ast.Mult: _op.mul,
            ast.Div: _op.truediv, ast.FloorDiv: _op.floordiv,
            ast.Mod: _op.mod, ast.Pow: _op.pow}
@@ -241,7 +240,7 @@ def _landing(ctx: Ctx, host: WebHost) -> bytes:
         f'<nav>{nav} <a href="/login">Sign in</a></nav>\n'
         f'<div class="content"><h2>Welcome</h2>'
         f"<p>Manage records, invoices and reports.</p>"
-        f"<p>Release v4.2.1 &mdash; last build 2026-03-14.</p></div>\n"
+        f"<p>Release {html.escape(p.web_version)} &mdash; last build {p.web_build_date}.</p></div>\n"
         f'<footer>&copy; {year} {html.escape(p.company)}. All rights reserved.</footer>')
 
 
@@ -271,7 +270,7 @@ def _admin_dashboard(ctx: Ctx, host: WebHost) -> bytes:
         f"<h2>Users</h2><table border=\"1\"><tr><th>sAMAccountName</th>"
         f"<th>Name</th><th>Department</th><th>Status</th></tr>{rows}</table>\n"
         f'<h2>Invoices</h2><p><a href="/api/v1/invoices">View all invoices</a></p>\n'
-        f'<h2>System status</h2><p>All services operational. Uptime 214 days.</p>')
+        f'<h2>System status</h2><p>All services operational. Uptime {p.uptime_days} days.</p>')
 
 
 def _search_page(title: str, results_html: str) -> bytes:
@@ -345,7 +344,7 @@ def _aws_metadata(ctx: Ctx, s, host: WebHost, url: str):
     creds = base + "/ram-security-credentials"
     if path == creds:
         # role listing
-        return 200, "text/plain", (_AWS_ROLE + "\n").encode()
+        return 200, "text/plain", (p.aws_role + "\n").encode()
     if path.startswith(creds + "/"):
         # the credentials document itself — canary gold (any role name works)
         key_id, secret = p.fake_aws_key
@@ -737,8 +736,8 @@ async def _dispatch(ctx: Ctx, s, host: WebHost, method: str, target: str,
             return 200, "text/html; charset=utf-8", _kudu_console(host), []
         if path == "/scm/api/v3/extension/hosting":
             doc = {"processes": [
-                {"name": "dotnet", "pid": 412, "uptime": "214:06:11:32"},
-                {"name": "kudu", "pid": 501, "uptime": "214:06:11:30"}],
+                {"name": "dotnet", "pid": 412, "uptime": f"{p.uptime_days}:06:11:32"},
+                {"name": "kudu", "pid": 501, "uptime": f"{p.uptime_days}:06:11:30"}],
                 "environment": {"siteName": host.app, "sku": "S1",
                                 "region": "centralus"}}
             return 200, "application/json", json.dumps(doc, indent=2).encode(), []
@@ -820,6 +819,12 @@ async def _http_accept(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
     await s.throttle("download" if heavy else "http")
     _send(writer, host, st, ct, resp_body, extra)
     await writer.drain()
+    # Response capture: what bait did we serve to whom. The payload store is
+    # content-addressed, so repeated identical responses cost one file.
+    ctx.emit(s, port, "http", "http_response",
+             data={"method": method, "path": path[:256], "status": st,
+                   "type": ct, "bytes": len(resp_body), "host": host.name},
+             payload=resp_body[:65536])
     ctx.emit(s, port, "http", "conn_close", data={"status": st})
 
 

@@ -48,13 +48,17 @@ class Token:
 
 class CanaryRegistry:
     def __init__(self, persona: Persona, webhook_urls: list[str],
-                 store: Path, log=None):
+                 store: Path, log=None, alert_dedup_s: float = 300.0,
+                 on_hit=None):
         self.persona = persona
         self.webhook_urls = webhook_urls
         self.store = store
         self.log = log
+        self.alert_dedup_s = float(alert_dedup_s)
+        self.on_hit = on_hit  # optional callback(rec: dict, tok: Token)
         self.tokens: dict[str, Token] = {}
         self.hits_path = store / "canary_hits.jsonl"
+        self._alerted: dict[tuple[str, str, str], float] = {}
         self._adopt_all()
         self._flush_registry()
 
@@ -113,8 +117,9 @@ class CanaryRegistry:
         tok = self.token_for_value(value)
         if tok is None:
             return None
+        now = time.time()
         rec = {
-            "ts": time.time(),
+            "ts": now,
             "token_id": tok.id,
             "kind": tok.kind,
             "asset": tok.asset,
@@ -130,7 +135,19 @@ class CanaryRegistry:
         if self.log:
             self.log.warning("CANARY HIT %s (%s) asset=%s from %s session=%s how=%s",
                              tok.id, tok.kind, tok.asset, src_ip, session_id, how)
-        self._alert(rec, tok)
+        if self.on_hit:
+            try:
+                self.on_hit(rec, tok)
+            except Exception:
+                pass  # forensics must never alter tarpit behavior
+        # Alert dedup: every hit is recorded, but only the first hit per
+        # (token, session, how) within the window alerts. Without this, one
+        # GET /.env (four planted secrets) times an agent retry loop is an
+        # attacker-controlled alert-flood lever against our webhooks.
+        key = (tok.id, session_id, how)
+        if now - self._alerted.get(key, 0.0) >= self.alert_dedup_s:
+            self._alerted[key] = now
+            self._alert(rec, tok)
         return tok
 
     # ------------------------------------------------------------ alerting

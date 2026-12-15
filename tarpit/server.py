@@ -31,7 +31,10 @@ class TarpitServer:
         self.persona = Persona.generate(cfg.seed, cfg.company)
         self.evidence = EvidenceBus(cfg.evidence_dir, self.persona.deployment_id)
         self.canaries = CanaryRegistry(self.persona, cfg.webhook_urls,
-                                       Path(cfg.evidence_dir) / "canary", log=log)
+                                       Path(cfg.evidence_dir) / "canary",
+                                       log=log,
+                                       alert_dedup_s=cfg.canary_alert_dedup_s,
+                                       on_hit=self._canary_to_evidence)
         self.sessions = SessionStore(cfg, self.persona, self.evidence)
         self.ctx = Ctx(cfg=cfg, persona=self.persona, canaries=self.canaries,
                        evidence=self.evidence, sessions=self.sessions,
@@ -41,6 +44,21 @@ class TarpitServer:
         self.services: dict[int, Service] = {}
         self._listeners: list[tuple[int, str, asyncio.Server]] = []
         self._load_emulators()
+
+    # ------------------------------------------------------- canary → evidence
+    def _canary_to_evidence(self, rec: dict, tok) -> None:
+        """Every canary hit is also a timeline event: operators reading
+        events.jsonl / evidence.db must see hits even when webhooks are off,
+        and 'canary_hit' is a declared event kind that was never emitted."""
+        session = (self.sessions.get(rec["src_ip"])
+                   if getattr(self, "sessions", None) else None)
+        self.evidence.emit(self.evidence.event(
+            rec["src_ip"], session.src_port if session else 0, 0, "canary",
+            rec["session_id"], session.stage if session else "confirm",
+            "canary_hit",
+            data={"token": rec["token_id"], "token_kind": rec["kind"],
+                  "asset": rec["asset"], "how": rec["how"],
+                  "detail": rec["detail"]}))
 
     # ------------------------------------------------------- emulators
     def _load_emulators(self) -> None:

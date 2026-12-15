@@ -337,23 +337,32 @@ async def main() -> int:
         check("ldap DCSync: planted LAPS value leaked", laps_leak,
               "no LAPS user in persona" if laps_u is None else "laps not in resp")
 
-        # ---- KDC: AS-REQ for krbtgt (ASREPRoast shape) -------------------------
+        # ---- KDC: AS-REQ shapes -------------------------------------------------
         realm = p.ad_fqdn.upper()
-        principal = f"krbtgt/{realm}"
-        fake_krb = (b"\x60\x30" + _ber(0x0C, principal.encode())
+
+        def _fake_krb(principal: str) -> bytes:
+            return (b"\x60\x30" + _ber(0x0C, principal.encode())
                     + _ber(0x04, realm.encode()) + b"\x00" * 16)
 
-        def _kdc_probe() -> bytes:
+        def _kdc_probe(payload: bytes) -> bytes:
             c = _Sock(KDC_PORT)
             try:
-                c.sendall(fake_krb)
+                c.sendall(payload)
                 # KDC tarpit must NOT answer; just confirm it held briefly.
                 return c.recv(4096)
             finally:
                 c.close()
 
-        got = await asyncio.get_running_loop().run_in_executor(None, _kdc_probe)
+        # Service-principal request: the Kerberoasting precursor (T1558.003).
+        got = await asyncio.get_running_loop().run_in_executor(
+            None, _kdc_probe, _fake_krb(f"mssqlsvc/dc01.{p.ad_fqdn}"))
         check("kdc tarpit: silent (no response)", got == b"",
+              f"got {len(got)} bytes")
+        # krbtgt AS-REQ is plain kinit behavior: held silently, and it must
+        # carry no roasting tag (see TTP coverage below).
+        got = await asyncio.get_running_loop().run_in_executor(
+            None, _kdc_probe, _fake_krb(f"krbtgt/{realm}"))
+        check("kdc tarpit: silent for krbtgt AS-REQ too", got == b"",
               f"got {len(got)} bytes")
     finally:
         await srv.close()
@@ -380,8 +389,11 @@ async def main() -> int:
     ttps = {row[0] for row in con.execute(
         "SELECT json_extract(data, '$.ttp') FROM events WHERE kind='ttp'")}
     con.close()
-    for t in ("T1135", "T1087", "T1003.006", "T1558.004"):
+    for t in ("T1135", "T1087", "T1003.006", "T1558.003"):
         check(f"ttp: {t} logged", t in ttps, str(sorted(x for x in ttps if x)))
+    check("kdc: no false roasting tag for krbtgt AS-REQ",
+          "T1558.004" not in ttps and "T1557.001" not in ttps,
+          str(sorted(x for x in ttps if x)))
 
     # Session reached the exfil stage
     sess = srv.sessions.get("127.0.0.1")
