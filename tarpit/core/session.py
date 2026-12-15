@@ -110,6 +110,11 @@ class SessionStore:
         if s is None:
             s = Session(src_ip, src_port, self.cfg, self.persona)
             self._sessions[src_ip] = s
+        elif src_port:
+            # Sessions are per-IP, but the ephemeral source port changes with
+            # every new connection: refresh it so events attribute to the
+            # live connection, not to the first connection seen.
+            s.src_port = src_port
         return s
 
     def record_stage_change(self, session: Session, old: str, new: str) -> None:

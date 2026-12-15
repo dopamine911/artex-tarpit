@@ -726,10 +726,13 @@ async def _kdc_accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter
             ctx.emit(s, port, "krb", "krb",
                      data={"principal": principal[:300], "bytes": len(data)},
                      payload=data[:65536])
-            if principal.upper().startswith("KRBTGT/"):
-                ctx.emit(s, port, "krb", "ttp", data={"ttp": "T1558.004"})
-            elif "/" in principal:
-                ctx.emit(s, port, "krb", "ttp", data={"ttp": "T1557.001"})
+            # ATT&CK mapping: a request targeting a service principal is the
+            # observable precursor of Kerberoasting (T1558.003). A krbtgt/
+            # AS-REQ is plain kinit behavior that every Kerberos client
+            # performs; tagging it as roasting is a false positive
+            # (AS-REP roasting requires a preauth-disabled account).
+            if "/" in principal and not principal.upper().startswith("KRBTGT/"):
+                ctx.emit(s, port, "krb", "ttp", data={"ttp": "T1558.003"})
             _advance(ctx, s, "internal")
         # Pure tarpit: hold the socket (a fake AS-REP would be a tell),
         # then close.

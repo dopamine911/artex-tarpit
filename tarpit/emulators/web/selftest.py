@@ -119,12 +119,12 @@ async def main() -> int:
                 "http://169.254.169.254/latest/meta-data/ram-security-credentials",
                 safe=""), partner.name)
         body_s = body.decode()
-        check("ssrf: IAM role listing", st == 200 and "partner-portal-role" in body_s,
+        check("ssrf: IAM role listing", st == 200 and p.aws_role in body_s,
               f"status={st}")
         st, hdrs, body = await _req(
             "GET", "/proxy?url=" + quote(
                 "http://169.254.169.254/latest/meta-data/"
-                "ram-security-credentials/partner-portal-role", safe=""),
+                f"ram-security-credentials/{p.aws_role}", safe=""),
             partner.name)
         body_s = body.decode()
         check("ssrf: credentials doc leaks fake AWS key",

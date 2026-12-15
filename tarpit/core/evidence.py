@@ -11,6 +11,7 @@ Design rules:
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import gzip
 import hashlib
 import json
@@ -24,13 +25,14 @@ STAGES = ("recon", "confirm", "foothold", "internal", "exfil")
 STAGE_ORDER = {s: i for i, s in enumerate(STAGES)}
 
 # Canonical event kinds (emulators should prefer these):
-#   conn_open, conn_close, http_request, http_upload, banner_sent,
-#   vuln_probe, shell_cmd, auth_attempt, canary_hit, smb_op, ldap_query,
-#   krb, exfil_attempt, ttp, stage_change, error
+#   conn_open, conn_close, http_request, http_response, http_upload,
+#   banner_sent, vuln_probe, shell_cmd, auth_attempt, canary_hit, smb_op,
+#   ldap_query, krb, exfil_attempt, ttp, stage_change, error
 EVENT_KINDS = (
-    "conn_open", "conn_close", "http_request", "http_upload", "banner_sent",
-    "vuln_probe", "shell_cmd", "auth_attempt", "canary_hit", "smb_op",
-    "ldap_query", "krb", "exfil_attempt", "ttp", "stage_change", "error",
+    "conn_open", "conn_close", "http_request", "http_response",
+    "http_upload", "banner_sent", "vuln_probe", "shell_cmd", "auth_attempt",
+    "canary_hit", "smb_op", "ldap_query", "krb", "exfil_attempt", "ttp",
+    "stage_change", "error",
 )
 
 
@@ -86,6 +88,10 @@ class EvidenceBus:
                           buffering=1, encoding="utf-8")
         self._task: asyncio.Task | None = None
         self._batch: list[Event] = []
+        # Single dedicated I/O thread: keeps file/sqlite work off the event
+        # loop while preserving strict write order (max_workers=1).
+        self._exec = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="evidence-io")
 
     async def start(self) -> None:
         self._task = asyncio.create_task(self._writer(), name="evidence-writer")
@@ -106,11 +112,14 @@ class EvidenceBus:
 
     # ------------------------------------------------------------- writer
     async def _writer(self) -> None:
+        loop = asyncio.get_running_loop()
         while True:
             ev = await self.queue.get()
             if ev is None:
                 break
-            self._store(ev)
+            # Blocking file/sqlite I/O runs on the dedicated writer thread so
+            # a slow disk never delays probes nor lags the SQLite mirror.
+            await loop.run_in_executor(self._exec, self._store, ev)
 
     def _store(self, ev: Event) -> None:
         if ev.payload is not None:
@@ -148,6 +157,11 @@ class EvidenceBus:
             self.queue.put_nowait(None)
             await self._task
             self._task = None
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(self._exec, self._close_sync)
+        self._exec.shutdown(wait=False)
+
+    def _close_sync(self) -> None:
         self._flush_batch()
         self.db.close()
         self.jsonl.close()
