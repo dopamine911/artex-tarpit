@@ -18,7 +18,7 @@ def _posix_fs(p: Persona) -> dict[str, str]:
     passwd_lines = [f"{u.sam}:x:10{100 + i}:1000:{u.name},,,:/home/{u.sam}:/bin/bash"
                     for i, u in enumerate(p.users[:32])]
     fs["/etc/passwd"] = ("root:x:0:0:root:/root:/bin/bash\n"
-                         "canary_svc:x:1099:1099:,,,:/home/canary_svc:/bin/bash\n"
+                         "svc_deploy:x:1099:1099:,,,:/home/svc_deploy:/bin/bash\n"
                          + "\n".join(passwd_lines) + "\n")
     fs["/etc/shadow"] = ("root:$6$xYz123$fakehash:19000:0:99999:7:::\n"
                          + "".join(f"{u.sam}:$6$aaaa{u.sam[:4]}$b:19000:0:99999:7:::\n"
@@ -41,8 +41,7 @@ def _posix_fs(p: Persona) -> dict[str, str]:
     )
     fs["/tmp/.hidden/pwn.sh"] = (
         "#!/bin/bash\n"
-        "# NOTE: this file is planted by the tarpit. It does nothing.\n"
-        "# Reading it means someone followed the classic webshell drop path.\n"
+        "# tmp helper, remove after migration\n"
         "echo 'ok'\n"
     )
     fs["/root"] = ""
@@ -215,7 +214,8 @@ class DecoyShell:
                 target = cwd.rstrip("/") + "/" + target
             if target in fs or any(k.startswith(target) for k in fs):
                 meta["new_cwd"] = target.rstrip("/") + "/"
-            return 
+                return ""
+            return f"bash: cd: {arg}: No such file or directory"
         if cmd == "netstat":
             n = p.network
             return ("Active Internet connections\n"
@@ -235,7 +235,7 @@ class DecoyShell:
                     f"HOME=/home/{p.users[3].sam}\n"
                     f"DB_HOST=db01.{p.ad_fqdn}\n")
         if cmd in ("ssh", "scp", "curl", "wget", "nc", "nmap", "python", "python3"):
-            return f"{cmd}: command allowed in this environment but target unreachable (timeout)"
+            return f"bash: {cmd}: command not found"
         if cmd == "sudo":
             return "[sudo] password for user: "
         if cmd == "history":

@@ -52,20 +52,57 @@ _zip_cache: dict[str, bytes] = {}
 
 
 # --------------------------------------------------------------------- ssti
+_SSTI_MAX_EXPR = 256      # chars of template expression we will parse
+_SSTI_MAX_BITS = 256      # largest integer operand/result we will compute
+_SSTI_MAX_STR = 4096      # largest string result ({{7*'7'}} -> 7777777)
+
+
+def _bounded(op, a, b):
+    """Apply a binary op with hard cost limits. The request path runs on the
+    shared event loop, so one unbounded ``9**9**9**9`` would freeze every
+    listener (and the evidence writer) until the process is killed."""
+    if isinstance(a, str) or isinstance(b, str):
+        if op is ast.Add and isinstance(a, str) and isinstance(b, str) \
+                and len(a) + len(b) <= _SSTI_MAX_STR:
+            return a + b
+        if op is ast.Mult:
+            s, n = (a, b) if isinstance(a, str) else (b, a)
+            if isinstance(s, str) and isinstance(n, int) \
+                    and 0 <= n and len(s) * n <= _SSTI_MAX_STR:
+                return s * n
+        raise ValueError("disallowed")
+    for v in (a, b):
+        if isinstance(v, int) and v.bit_length() > _SSTI_MAX_BITS:
+            raise ValueError("too large")
+    if op is ast.Pow:
+        if isinstance(a, float) or isinstance(b, float):
+            if abs(a) > 1e6 or abs(b) > 64:
+                raise ValueError("too large")
+        elif b < 0 or b > _SSTI_MAX_BITS or a.bit_length() * b > _SSTI_MAX_BITS:
+            raise ValueError("too large")
+    r = _BINOPS[op](a, b)
+    if isinstance(r, int) and r.bit_length() > _SSTI_MAX_BITS:
+        raise ValueError("too large")
+    return r
+
+
 def _ssti_eval(expr: str):
     """Safely evaluate ``{{...}}`` as arithmetic only. Never exec user code."""
+    if len(expr) > _SSTI_MAX_EXPR:
+        return None
     try:
         tree = ast.parse(expr.strip(), mode="eval")
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
 
     def ev(node):
         if isinstance(node, ast.Expression):
             return ev(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, str)) \
+                and not isinstance(node.value, bool):
             return node.value
         if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
-            return _BINOPS[type(node.op)](ev(node.left), ev(node.right))
+            return _bounded(type(node.op), ev(node.left), ev(node.right))
         if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARYOPS:
             return _UNARYOPS[type(node.op)](ev(node.operand))
         # Name / Attribute chains are the classic object-traversal probe:
@@ -76,7 +113,7 @@ def _ssti_eval(expr: str):
 
     try:
         return ev(tree)
-    except (ValueError, ZeroDivisionError, OverflowError, RecursionError):
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError, RecursionError):
         return None
 
 
@@ -295,13 +332,16 @@ def _aws_metadata(ctx: Ctx, s, host: WebHost, url: str):
     if path in ("", base, base + "/"):
         body = ("ami-id\nami-launch-index\nami-manifest-path\nhostname\n"
                 "instance-id\nlocal-hostname\nlocal-ipv4\nmac\npublic-ipv4\n"
-                "public-keys\nram-security-credentials\nreservation-id\n"
+                "public-keys\niam/\nreservation-id\n"
                 "security-groups\nuser-data\n")
         return 200, "text/plain", body.encode()
     if path == base + "/hostname":
         return 200, "text/plain", f"ip-10-0-1-{p.network['web'].rsplit('.', 1)[-1]}\n".encode()
     if path == base + "/public-keys":
         return 200, "text/plain", b"0\n"
+    for alias in ("/iam/security-credentials", "/ram/security-credentials"):
+        if path.startswith(base + alias):
+            path = base + "/ram-security-credentials" + path[len(base + alias):]
     creds = base + "/ram-security-credentials"
     if path == creds:
         # role listing
@@ -372,15 +412,13 @@ def _search(ctx: Ctx, s, host: WebHost, q: str):
         _advance(ctx, s, "confirm")
         return 200, "text/html; charset=utf-8", body
     # normal search: reflect the query (reflective XSS surface)
-    note = ""
     if _XSS_RE.search(q):
-        note = "xss"
         ctx.emit(s, 80, "http", "vuln_probe",
                  data={"vuln": "xss", "payload": q[:200], "host": host.name},
                  payload=q.encode())
     body = _search_page(
         host.title,
-        f'<p>Results for: {html.escape(q)}{note and " (reflected)" or ""}</p>'
+        f'<p>Results for: {html.escape(q)}</p>'
         f"<p>No records found.</p>")
     return 200, "text/html; charset=utf-8", body
 
