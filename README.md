@@ -25,11 +25,11 @@ you get a completely different "company."
 | Service | Port | Behavior |
 |---|---|---|
 | Web (4 virtual hosts) | 80 | SSTI/SQLi/XXE/SSRF/IDOR "vulnerable" portal, actuator, .env, backup zip, Kudu console, SSO enumeration |
-| SSH | 22 | Persona banner + login prompt, then tarpit hold |
+| SSH | 22 | `OpenSSH_7.4` banner + KEXINIT, then tarpit hold; no login is ever accepted |
 | SMB1 | 445 | Negotiate/session setup/tree connect/share list/open+read from the persona share layout; crown jewel read = exfil stage |
 | LDAP | 389 | Bind, user/computer/group search, DCSync (GetNCChanges) with persona hashes + planted LAPS value |
 | KDC | 88 | Pure tarpit: logs the requested principal, answers nothing |
-| Catch-all | ~35 common probe ports | Accept, hold, log, answer nothing |
+| Catch-all | ~45 common probe ports | Accept, trickle a persona service banner where one is defined, hold, log, answer nothing else |
 
 Everything served comes from the persona; every request is written to the
 evidence bus (`evidence/evidence.db`); planted material fires canary hits
@@ -64,7 +64,7 @@ docs/             01 design brief, 02 emulator plugin contract
 ## Notes
 
 - The tarpit makes **no outbound traffic** unless you configure
-  `[alerts] webhooks`; the optional canarytokens.org bridge is off by
-  default.
+  `[alerts] webhooks`. The canarytokens.org bridge is not built yet: its
+  `[canary]` config keys are read and ignored.
 - Evidence and your deployed `config.toml` are gitignored — never commit a
   live seed or hit log.
