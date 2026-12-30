@@ -96,7 +96,7 @@ def _make_banners(company: str) -> dict[int, tuple[str, str]]:
         8000: ("banner", "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nOK\n"),
         8080: ("banner", "Server: Apache Tomcat/8.5.51\r\n"),
         8443: ("silent", ""),
-        8787: ("banner", "Server: ARTEX Console v0.3.15\r\n"),
+        8787: ("banner", "Server: NetAdmin Console v0.3.15\r\n"),
         8888: ("banner", "Server: Jupyter Notebooks\r\n"),
         9000: ("silent", ""),
         9090: ("banner", "Server: Zabbix Agent 3.0\r\n"),
@@ -183,6 +183,12 @@ class Persona:
     dns_names: list[str]
     canary_slots: list[CanarySlot] = field(default_factory=list)
     fake_aws_key: tuple[str, str] = ("", "")  # (access key id, secret)
+    # Deployment-seeded strings: every "product fact" shown to a prober is
+    # unique per seed, so two deployments never share a fingerprint.
+    web_version: str = "v4.2.1"
+    web_build_date: str = "2026-03-14"
+    uptime_days: int = 214
+    aws_role: str = "partner-portal-role"
 
     def admin_users(self) -> list[PersonaUser]:
         return [u for u in self.users if u.admin]
@@ -274,8 +280,9 @@ class Persona:
             ))
         users.append(PersonaUser("administrator", "IIS AppPool", "IT Operations",
                                  weak_pw(), admin=True))
-        users.append(PersonaUser("d.chen", "Dana Chen", "Executive", weak_pw(),
-                                 admin=True, laps=laps_pw()))
+        chen = PersonaUser("d.chen", "Dana Chen", "Executive", weak_pw(),
+                           admin=True, laps=laps_pw())
+        users.append(chen)
         users.append(PersonaUser("helpdesk", "Help Desk", "IT Operations", weak_pw()))
         for svc, role, adm in [("svc_backup", "Backup Service", False),
                                ("svc_sync", "Directory Sync", False),
@@ -295,8 +302,17 @@ class Persona:
             "Application Allowlist (Workstations)", "Financial Workstation Hardening"], start=1)]
 
         # ------------------------------------------------------------ canary aws
-        aws_key_id = "AKIA" + "".join(rng.choice("ABCDEFGHIJKLMNPQRSTUVWXYZ0123456789") for _ in range(16))
+        # Real AWS access key IDs are Crockford base32 (A-Z + 2-7 after the
+        # AKIA prefix); other alphabets are a tell.
+        aws_key_id = "AKIA" + "".join(rng.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") for _ in range(16))
         aws_secret = "".join(rng.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") for _ in range(40))
+
+        # ------------------------------------------------- seeded product facts
+        web_version = f"v{rng.randint(2, 5)}.{rng.randint(0, 9)}.{rng.randint(0, 20)}"
+        web_build_date = f"2026-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}"
+        uptime_days = rng.randint(43, 480)
+        aws_role = "".join(c for c in company.lower().replace(" ", "-")
+                           if c.isalnum() or c == "-")[:16] + "-portal-role"
 
         # --------------------------------------------------------------- shares
         slots: list[CanarySlot] = []
@@ -412,7 +428,7 @@ class Persona:
         admin_console_pw = weak_pw()
 
         js_content = (
-            "// partner portal frontend bundle (v4.2.1)\n"
+            f"// partner portal frontend bundle ({web_version})\n"
             f"const API_BASE = \"/api/v1\";\n"
             f"const AWS_KEY = \"{aws_key_id}\";\n"
             f"const ADMIN_USER = \"admin\";\n"
@@ -485,7 +501,7 @@ class Persona:
             accounts=[
                 ("admin", weak_pw(), "admin"),
                 (sso_user.sam, sso_user.password, "user"),
-                ("d.chen", users[-5].password if len(users) > 5 else weak_pw(), "exec"),
+                ("d.chen", chen.password, "exec"),
             ],
             pages=[
                 ("/", 200, "html"),
@@ -547,4 +563,8 @@ class Persona:
             dns_names=dns_names,
             canary_slots=slots,
             fake_aws_key=(aws_key_id, aws_secret),
+            web_version=web_version,
+            web_build_date=web_build_date,
+            uptime_days=uptime_days,
+            aws_role=aws_role,
         )

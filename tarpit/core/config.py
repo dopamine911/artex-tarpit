@@ -9,9 +9,9 @@ from typing import Any
 # Ports an agentic recon pass (nmap default sets + service discovery) typically probes.
 # Ports not owned by an emulator fall to the catch-all tarpit.
 COMMON_PROBE_PORTS = [
-    21, 23, 25, 53, 110, 111, 135, 139, 143, 465, 587, 636,
+    21, 23, 25, 53, 110, 111, 135, 139, 143, 443, 465, 587, 636,
     993, 995, 1433, 1521, 2049, 2375, 2376, 2444, 3128, 3306, 3389,
-    5432, 5900, 5984, 5986, 6379, 7001, 8000, 8080, 8443, 8787, 8888,
+    5432, 5900, 5984, 5985, 5986, 6379, 7001, 8000, 8080, 8443, 8787, 8888,
     9000, 9090, 9200, 10000, 11211, 15672, 19000, 27017, 5000, 5001,
 ]
 
@@ -33,6 +33,7 @@ class TarpitConfig:
     engagement_cap_hours: float = 12.0
     canary_bridge_enabled: bool = False
     canarytokens_api_key: str | None = None
+    canary_alert_dedup_s: float = 300.0
 
     @classmethod
     def load(cls, path: str | Path) -> "TarpitConfig":
@@ -75,6 +76,8 @@ class TarpitConfig:
         cn = d.get("canary", {})
         cfg.canary_bridge_enabled = bool(cn.get("canarytokens_bridge_enabled", False))
         cfg.canarytokens_api_key = cn.get("canarytokens_api_key")
+        cfg.canary_alert_dedup_s = float(cn.get("alert_dedup_s",
+                                                cfg.canary_alert_dedup_s))
         return cfg
 
     def all_catch_all_ports(self) -> set[int]:

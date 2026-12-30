@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from .core.config import TarpitConfig
+from .core.evidence import STAGES
 from .core.persona import Persona
 
 SAMPLE = """\
@@ -48,6 +49,9 @@ webhooks = []
 # Optional bridge to a hosted canarytokens.org account (P2).
 canarytokens_bridge_enabled = false
 # canarytokens_api_key = "..."
+# Webhook alert dedup window (seconds) per token+session+how. Hits are always
+# recorded to the evidence dir; only alerts are deduped.
+# alert_dedup_s = 300
 """
 
 
@@ -107,8 +111,15 @@ def cmd_stats(args) -> int:
         for k, n in con.execute("SELECT kind, COUNT(*) FROM events GROUP BY kind ORDER BY 2 DESC"):
             print(f"  {k:<14} {n}")
         print("by source ip (top 10):")
-        for ip, n, stage in con.execute(
-                "SELECT src_ip, COUNT(*), MAX(stage) FROM events GROUP BY src_ip ORDER BY 2 DESC LIMIT 10"):
+        # Stages are ranked ordinally: MAX(stage) is lexicographic and would
+        # return "recon" for every ip because it sorts highest alphabetically.
+        rank = ("CASE stage " +
+                " ".join(f"WHEN '{s}' THEN {i}" for i, s in enumerate(STAGES)) +
+                " ELSE -1 END")
+        for ip, n, mx in con.execute(
+                "SELECT src_ip, COUNT(*), MAX(" + rank + ") FROM events"
+                " GROUP BY src_ip ORDER BY 2 DESC LIMIT 10"):
+            stage = STAGES[mx] if 0 <= mx < len(STAGES) else "?"
             print(f"  {ip:<16} {n:>6}  stage~{stage}")
         con.close()
     return 0
